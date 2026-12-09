@@ -28,6 +28,7 @@
 - 자세한 내용: `docs/strategy-guide.md`, 백테스트 규칙: `docs/rules.md`
 
 ## 연구 (`research/`)
+- 데이터 수집: `kit.collect` (`docs/collect.md`, 목록은 `uv run kit collect list`). 받은 자료는 `data/collected/`에 쌓이고 저장소에 올라가지 않습니다. 출처마다 적힌 발표 시차만큼 미뤄서 씁니다.
 - 외부 연동: `kit.connectors` (`docs/connectors.md`), 연구 도구: `kit.lab` (`docs/research-guide.md`)
 - 외부 자료는 '알 수 있게 된 시각' 기준으로 붙입니다 (공시 · 수급 · 거시 지표 · 해외 지수의 시차는 `docs/research-guide.md`).
 - 결과 파일은 `research/outputs/`에 저장합니다. `data/`에는 저장하지 않습니다.

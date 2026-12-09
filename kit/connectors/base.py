@@ -28,6 +28,16 @@ KEYS = {
     "KIWOOM_APP_KEY": ("키움증권 REST 앱키 (시세 조회)", "https://openapi.kiwoom.com  > API 신청", "kiwoom"),
     "KIWOOM_SECRET_KEY": ("키움증권 REST 시크릿키", "위와 같은 곳", "kiwoom"),
     "KIWOOM_ENV": ("키움증권 서버: mock(모의투자, 기본) 또는 real", "직접 입력", "kiwoom"),
+    "DATA_GO_KR_KEY": ("공공데이터포털 인증키 (정부 API 대부분: 시세 · 수출입 · 조달 등)", "https://www.data.go.kr  > 쓸 API마다 활용신청 > 마이페이지의 일반 인증키(Decoding)", "collect"),
+    "KOSIS_API_KEY": ("국가통계포털 KOSIS 인증키 (고용 · 산업활동 · 인구 등)", "https://kosis.kr/openapi  > 활용신청", "collect"),
+    "SEOUL_API_KEY": ("서울 열린데이터광장 인증키 (지하철 승하차 등, 없으면 시험용 5줄)", "https://data.seoul.go.kr  > 인증키 신청", "collect"),
+    "ASSEMBLY_API_KEY": ("열린국회정보 인증키 (의안, 없으면 5건)", "https://open.assembly.go.kr  > 인증키 발급", "collect"),
+    "KAMIS_API_KEY": ("KAMIS 농축산물 가격 인증키 (없으면 시험용 키로 최근 1년)", "https://www.kamis.or.kr  > OPEN-API 신청", "collect"),
+    "KAMIS_API_ID": ("KAMIS 신청 때 쓴 아이디", "위와 같은 곳", "collect"),
+    "REB_API_KEY": ("한국부동산원 R-ONE 인증키 (없으면 10건)", "https://www.reb.or.kr/r-one  > Open API > 인증키 신청", "collect"),
+    "KOBIS_API_KEY": ("영화진흥위원회 KOBIS 키 (박스오피스)", "https://www.kobis.or.kr/kobisopenapi  > 키 발급", "collect"),
+    "FRED_API_KEY": ("FRED API 키 (미국 지표의 '그때 발표된 값')", "https://fred.stlouisfed.org/docs/api/api_key.html", "collect"),
+    "CONGRESS_API_KEY": ("미국 의회 API 키 (없으면 공개 시험 키)", "https://api.congress.gov/sign-up/", "collect"),
 }
 
 

@@ -494,6 +494,156 @@ def cmd_keys(args):
     return 0
 
 
+# ---------------------------------------------------------------- collect (가치 평가용 데이터 수집)
+
+COLLECT_HEAVY = {"kr.price.marcap": "한 해 치 30MB 이상", "kr.nps.workplace": "한 달 파일 100MB 이상"}
+
+
+def _collect_filter(args):
+    from .collect.registry import all_sources
+    out = []
+    for s in all_sources():
+        if args.group and s.group != args.group:
+            continue
+        if args.region and s.region != args.region:
+            continue
+        if args.level and s.level != args.level:
+            continue
+        if args.ready and s.fetch is None:
+            continue
+        if args.no_key and s.key:
+            continue
+        if args.word and args.word.lower() not in f"{s.id} {s.name} {s.provider} {s.note}".lower():
+            continue
+        out.append(s)
+    return out
+
+
+def cmd_collect(args):
+    from . import collect
+    from .collect import store
+    from .collect.registry import GROUPS, LEVELS, REGIONS, endpoint_of, example_of, find
+    from .connectors.base import get_key
+
+    if args.action == "list":
+        rows = _collect_filter(args)
+        head(f"수집 출처 {len(rows)}개")
+        last = None
+        for s in sorted(rows, key=lambda x: (list(GROUPS).index(x.group), x.region, x.id)):
+            if s.group != last:
+                print(f"\n  [{GROUPS[s.group]}]  --group {s.group}")
+                last = s.group
+            key = "키 없음" if not s.key else s.key
+            print(f"     {s.id:<22} {s.status:<4} {REGIONS[s.region]:<7} {s.freq:<8} {s.start:<10} {s.name}  ({key})")
+        print("\n상태: 확인 = 실제로 받아 봄 · 미확인 = 키가 없어 문서로만 확인 · 목록만 = 받는 곳 안내만")
+        print("자세히: uv run kit collect info <id>     받기: uv run kit collect get <id> [이름=값 ...]")
+        return 0
+
+    if args.action == "check":
+        rows = [s for s in _collect_filter(args) if s.fetch is not None]
+        head(f"수집 출처 점검 ({len(rows)}개, 기본값으로 한 번씩 받아 봄. 저장하지 않음)")
+        bad = 0
+        for s in rows:
+            if s.id in COLLECT_HEAVY and not args.all:
+                print(f"     {s.id:<22} 건너뜀 ({COLLECT_HEAVY[s.id]}, --all 로 포함)")
+                continue
+            if s.key and s.key != "ECOS_API_KEY" and not get_key(s.key, required=False):
+                print(f"     {s.id:<22} 키 없음 ({s.key})")
+                continue
+            t0 = time.time()
+            try:
+                df = collect.get(s.id, save=False)
+                if len(df) == 0:
+                    if s.key == "ECOS_API_KEY" and not get_key(s.key, required=False):
+                        print(f"     {s.id:<22} 시험용 키로는 확인할 수 없음 (ECOS_API_KEY 필요)")
+                        continue
+                    raise KitError("0건")
+                span = ""
+                if "date" in df.columns and df["date"].notna().any():
+                    span = f"{df['date'].min().date()} ~ {df['date'].max().date()}"
+                ok(f"{s.id:<22} {len(df):>7,}행  {span}  ({time.time() - t0:.1f}초)")
+            except Exception as e:
+                text = str(e).splitlines()[0][:120]
+                if "필요합니다" in text:
+                    print(f"     {s.id:<22} 선택값을 넣어야 받는 출처")
+                    continue
+                bad += 1
+                fail(f"{s.id:<22} {text}")
+        return 1 if bad else 0
+
+    if args.action == "docs":
+        from .collect.docs import write_sources_doc
+        path = write_sources_doc()
+        ok(f"출처별 받는 방법을 {_rel(path)}에 다시 썼습니다.")
+        return 0
+
+    if not args.id:
+        raise KitError("출처 id를 적어 주세요. 예: uv run kit collect info us.vix (목록: uv run kit collect list)")
+    s = find(args.id)
+    if s is None:
+        raise KitError(f"없는 출처입니다: {args.id}. 'uv run kit collect list'로 목록을 확인하세요.")
+
+    if args.action == "info":
+        head(f"{s.id}: {s.name}")
+        print(f"     분류      {GROUPS[s.group]} · {REGIONS[s.region]} · {LEVELS[s.level]} 단위")
+        print(f"     제공      {s.provider}{'' if s.official else ' (비공식 주소: 예고 없이 막힐 수 있음)'}")
+        print(f"     주소      {s.url}")
+        print(f"     주기      {s.freq}     시작: {s.start or '-'}")
+        print(f"     키        {s.key or '없음'}")
+        print(f"     발표 시차 {s.lag or '-'}")
+        print(f"     과거 수정 {'있음 (받은 날을 기록해 둘 것)' if s.revises else '없음 또는 드묾'}")
+        print(f"     상태      {s.status}{' (' + s.verified + ')' if s.verified else ''}")
+        if s.note:
+            print(f"     메모      {s.note}")
+        if endpoint_of(s):
+            print(f"     요청 주소 {endpoint_of(s)}")
+        if s.how:
+            print(f"     받는 순서 {s.how}")
+        if s.terms:
+            print(f"     이용 조건 {s.terms}")
+        if example_of(s):
+            print(f"     바로 실행 {example_of(s)}")
+        if s.fetch is not None:
+            print("\n     선택값")
+            for name, (default, desc) in s.params.items():
+                print(f"       {name:<12} 기본 {default!r:<14} {desc}")
+            if not s.params:
+                print("       (없음)")
+            logs = store.log(s.id)
+            if logs:
+                last = logs[-1]
+                when = pd.Timestamp(last["fetched_at"]).tz_convert("Asia/Seoul").strftime("%Y-%m-%d %H:%M")
+                print(f"\n     마지막으로 받은 때 {when} (한국 시간) · {last['rows']:,}행 · {last['file']}")
+        return 0
+
+    if args.action == "get":
+        params = {}
+        for item in args.params:
+            if "=" not in item:
+                raise KitError(f"선택값은 이름=값 꼴로 적습니다: {item}")
+            k, v = item.split("=", 1)
+            if k in s.params and isinstance(s.params[k][0], int) and not isinstance(s.params[k][0], bool):
+                try:
+                    v = int(v)
+                except ValueError:
+                    raise KitError(f"{k}에는 숫자를 넣습니다: {v}")
+            params[k] = v
+        df = collect.get(s.id, **params)
+        span = ""
+        if "date" in df.columns and len(df) and df["date"].notna().any():
+            span = f" · {df['date'].min().date()} ~ {df['date'].max().date()}"
+        ok(f"{s.name}: {len(df):,}행{span}")
+        last = store.log(s.id)[-1]
+        print(f"     저장: {_rel(store.COLLECTED / s.id / last['file'])}")
+        if s.lag:
+            print(f"     발표 시차: {s.lag}")
+        if len(df):
+            with pd.option_context("display.width", 200, "display.max_columns", 12, "display.max_colwidth", 40):
+                print(df.tail(5).to_string(index=False))
+        return 0
+    return 0
+
+
 # ---------------------------------------------------------------- screen (오늘의 종목 리스트)
 
 def cmd_screen(args):
@@ -656,6 +806,19 @@ def build_parser():
     k.add_argument("action", nargs="?", default="list", choices=["list", "set", "test"], help="list 보기 · set 설정 · test 점검")
     k.add_argument("name", nargs="?", help="set: 키 이름 · test: 그룹 (dart · news · ecos · kis · krx · world)")
     k.set_defaults(func=cmd_keys)
+
+    co = sub.add_parser("collect", help="가치 평가용 데이터 수집 (list · info <id> · get <id> [이름=값] · check)")
+    co.add_argument("action", choices=["list", "info", "get", "check", "docs"], nargs="?", default="list")
+    co.add_argument("id", nargs="?", help="출처 id (예: kr.price.naver)")
+    co.add_argument("params", nargs="*", help="선택값 (예: code=005930 start=2020-01-01)")
+    co.add_argument("--group", help="분류로 거르기 (price · flow · filing · company · macro · sentiment · industry · commodity · text · event)")
+    co.add_argument("--region", choices=["kr", "us", "global"], help="지역으로 거르기")
+    co.add_argument("--level", choices=["market", "industry", "company"], help="단위로 거르기")
+    co.add_argument("--word", help="id · 이름 · 메모에 들어 있는 글자로 거르기")
+    co.add_argument("--ready", action="store_true", help="바로 받을 수 있는 출처만")
+    co.add_argument("--no-key", action="store_true", help="키 없이 되는 출처만")
+    co.add_argument("--all", action="store_true", help="check에서 용량이 큰 출처도 포함")
+    co.set_defaults(func=cmd_collect)
 
     sc = sub.add_parser("screen", help="전략이 그날 고르는 종목 리스트 보기")
     sc.add_argument("file", help="전략 파일 경로")

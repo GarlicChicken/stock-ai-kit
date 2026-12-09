@@ -11,6 +11,7 @@
 | 모듈 | 하는 일 | 문서 |
 |---|---|---|
 | 표준 데이터 (`kit.data`) | 한국거래소 일봉(2000 ~ 2025), 매달 그때의 시가총액 상위 200종목, **상장폐지 종목 포함**, 수정주가, 업종표, 데이터 지문 | [데이터 출처](docs/data-sources.md) |
+| 데이터 수집 (`kit.collect`) | 가치 평가에 쓸 공개 데이터 출처 목록과 받기: 공시 세부 · 회사별 직원 수 · 증권사 리포트 · 수급 · 거시 · 산업 · 해외 · 관심도 | [데이터 수집](docs/collect.md) |
 | 외부 연동 (`kit.connectors`) | DART 공시 · 재무제표, 네이버 뉴스, 한국은행 ECOS, 한국투자증권(조회), KRX, 해외 지수 · 미국 경제지표 | [외부 연동](docs/connectors.md) |
 | 백테스트 (`kit.engine`) | 시작 금액 1억 원, 다음 날 시가 체결, 수수료 · 연도별 증권거래세, 거래정지 · 상장폐지 처리, 매일 · N주 · N달 리밸런싱, 연구 기간 잠금, 종목 직접 지정 점검 | [백테스트 규칙](docs/rules.md) · [전략 작성법](docs/strategy-guide.md) |
 | 연구 도구 (`kit.lab`) | 기본 신호 12종, 신호 검증(IC · 5분위), 우연 검사(플라시보 · 신뢰구간 · 다중 검정 보정), 이벤트 스터디, 거래일 · 공시 시점 처리 | [연구 방법](docs/research-guide.md) |
@@ -45,6 +46,7 @@
 |---|---|---|
 | 점검 | `check` · `sources` | 설치 점검(샘플 기준값) · 데이터 출처 연결 점검 |
 | 데이터 | `data download` · `unpack` · `pack` · `verify` · `info` · `calendar` · `minute` | 받기 · 풀기 · 묶기 · 지문 확인 · 현황 · 거래일 목록 · 분봉 쌓기 |
+| 데이터 수집 | `collect list` · `collect info <id>` · `collect get <id> [이름=값]` · `collect check` · `collect docs` | 출처 목록 · 설명(요청 주소 · 받는 순서) · 받기(`data/collected/`) · 연결 점검 · 출처별 문서 생성 |
 | 외부 연동 | `keys` · `keys set <이름>` · `keys test` | 키 보기 · 설정(터미널에서 직접 입력) · 연결 점검 |
 | 전략 | `new` · `backtest` · `lookahead` · `screen` | 새 전략 · 백테스트(`--cost-x`로 비용 민감도) · 미래 데이터 검사 · 그날 고르는 종목 |
 | 연구 | `factor list` · `factor <신호>` · `event <CSV>` | 신호 목록 · 신호 검증 · 이벤트 스터디 |
@@ -60,6 +62,7 @@ stock-ai-kit/
 ├ outputs/             결과 CSV · 리포트
 ├ submissions/         모으는 결과 CSV
 ├ kit/                 엔진
+│  ├ collect/          데이터 수집 (출처 목록 · 받기 · 저장)
 │  ├ connectors/       외부 연동 (dart · naver_news · ecos · kis · krx · world)
 │  ├ lab/              연구 도구 (signals · factor_test · robustness · event_study · calendar)
 │  └ reference/        업종표 (sectors.csv)
