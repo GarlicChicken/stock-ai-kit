@@ -185,7 +185,14 @@ def get_marcap(year):
 def get_index(name="KOSPI", start="2000-01-01", end=None):
     """지수 일봉 종가 (FinanceDataReader). name: "KOSPI" · "KOSDAQ" 또는 기호(KS11 등)."""
     symbol = INDEXES.get(name, name)
-    df = _fdr().DataReader(symbol, _ts(start), _ts(end))
+    try:
+        df = _fdr().DataReader(symbol, _ts(start), _ts(end))
+    except Exception:
+        df = None  # KRX 점검 등으로 막히면 네이버 지수로 대신 받는다
+    if (df is None or len(df) == 0) and name in ("KOSPI", "KOSDAQ"):
+        from .collect.kr_market import naver_index
+        nv = naver_index(name, start, end)
+        return pd.DataFrame({"date": pd.to_datetime(nv["date"]), "name": name, "close": nv["close"].astype(float)}).dropna()
     if df is None or len(df) == 0:
         return pd.DataFrame(columns=["date", "name", "close"])
     return pd.DataFrame({"date": _naive(df.index), "name": name, "close": df["Close"].to_numpy()}).dropna()

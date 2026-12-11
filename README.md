@@ -17,6 +17,7 @@
 | 연구 도구 (`kit.lab`) | 기본 신호 12종, 신호 검증(IC · 5분위), 우연 검사(플라시보 · 신뢰구간 · 다중 검정 보정), 이벤트 스터디, 거래일 · 공시 시점 처리 | [연구 방법](docs/research-guide.md) |
 | 결과 양식 (`kit.result`) | 모든 결과를 같은 CSV(날짜별 평가금액)로 저장 · 점검 | [결과 CSV 양식](docs/result-spec.md) |
 | 수익 레이스 (`race.html`) | 여러 결과 CSV를 끌어다 놓으면 평가금액 그래프와 순위가 움직이며 재생. 개인 · 팀(평균) 보기, 기간 바꾸기 | [결과 모아 비교하기](docs/race.md) |
+| 라운드 · 재무 (`kit round` · `kit data fundamentals`) | 연구 → 모의투자를 여러 라운드로 이어 가기(라운드마다 그 날까지만 자른 데이터), 사업보고서 재무 표(원본 공시일 기준)와 전략 안의 PER · PBR · ROE | [라운드 진행](docs/rounds.md) |
 
 ## 기간 (설정 `config/kit.toml`)
 

@@ -50,8 +50,8 @@ def dart_filings(code, start, end, kind, title):
 @source(id="kr.dart.accounts", endpoint="https://opendart.fss.or.kr/api/fnlttSinglAcntAll.json?crtfc_key=<키>&corp_code=<고유번호>&bsns_year=2024&reprt_code=11011&fs_div=CFS",
         name="재무제표 주요 계정 (여러 해)", group="filing", region="kr", level="company", freq="분기",
         start="2015", provider="금융감독원 OpenDART", url="https://opendart.fss.or.kr", key="DART_API_KEY",
-        lag="available_date(접수일) 이후에만 쓴다", revises=True, verified="2026-12-09",
-        note="정정이 반영된 최신 숫자다. date는 사업연도 말일, available_date가 실제로 알 수 있게 된 날.",
+        lag="available_date(정정 전 원본 접수일) 이후에만 쓴다", revises=True, verified="2026-12-11",
+        note="정정이 반영된 최신 숫자다. date는 사업연도 말일, available_date는 보고서가 처음 공시된 날(정정 전 원본), revised_date는 숫자가 온 정정본의 접수일. 금융업(은행 · 보험 · 증권 · 금융지주)은 2023 사업연도부터만 있다. 2014 이전은 없어서 2015 보고서의 prev_term · prev2_term로 본다.",
         params={"code": ("005930", "종목코드"), "start_year": (2015, "시작 연도"), "end_year": (2025, "끝 연도"),
                 "report": ("annual", "annual · half · q1 · q3")})
 def dart_accounts(code, start_year, end_year, report):

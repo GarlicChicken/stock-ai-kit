@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import sources
+from . import fundamentals, sources
 from .console import KitError, warn
 from .paths import CACHE, DATA, MINUTE, OUTPUTS, REFERENCE
 
@@ -35,7 +35,7 @@ RAW_COLUMNS = ["Code", "Name", "Market", "Date", "Open", "High", "Low", "Close",
                "Volume", "Amount", "Marcap", "Stocks"]
 PRICE_COLUMNS = ["date", "code", "name", "market", "open", "high", "low", "close", "change", "volume", "amount", "shares"]
 INT_COLUMNS = PRICE_COLUMNS[4:]
-FILES = ("prices.parquet", "universe.csv", "stocks.csv", "index.csv", "manifest.json")
+FILES = ("prices.parquet", "universe.csv", "stocks.csv", "index.csv", "fundamentals.parquet", "manifest.json")
 
 
 def now_kst():
@@ -260,7 +260,7 @@ def _csv_bytes(df):
     return df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig")
 
 
-def dataset_bytes(prices, universe, stocks, index_df=None):
+def dataset_bytes(prices, universe, stocks, index_df=None, fund_df=None):
     u = universe.copy()
     u["date"] = pd.to_datetime(u["date"]).dt.strftime("%Y-%m-%d")
     out = {
@@ -274,6 +274,10 @@ def dataset_bytes(prices, universe, stocks, index_df=None):
         x["close"] = pd.to_numeric(x["close"], errors="coerce").round(2)
         x = x.dropna().drop_duplicates(["date", "name"], keep="last").sort_values(["name", "date"])
         out["index.csv"] = _csv_bytes(x)
+    if fund_df is not None and len(fund_df):
+        buf = io.BytesIO()
+        fund_df.to_parquet(buf, index=False)
+        out["fundamentals.parquet"] = buf.getvalue()
     return out
 
 
@@ -342,10 +346,28 @@ def download(cfg, start=None, end=None, folder=None, top_n=None, refresh=False, 
     log(f"표준 데이터를 만듭니다: {start.date()} ~ {end.date()}, 매달 시가총액 상위 {top_n}종목")
     prices, universe, stocks = build_dataset(read_marcap, years, start, end, top_n)
     index_df = _index_frame(start, end, log)
-    files = dataset_bytes(prices, universe, stocks, index_df)
+    fund_df = fundamentals.read(folder_of(folder))  # 진행자가 만든 재무 표가 있으면 그대로 둔다
+    if fund_df is not None:
+        fund_df = fundamentals.cut(fund_df, end)
+        fund_df = fund_df[fund_df["code"].isin(set(prices["code"]))].reset_index(drop=True)
+    files = dataset_bytes(prices, universe, stocks, index_df, fund_df)
     manifest = make_manifest(files, prices, universe, stocks, top_n)
     write_dataset(folder, files, manifest)
     return manifest
+
+
+def add_fundamentals(cfg, folder=None, first_year=2013, log=print):
+    """투자 대상에 한 번이라도 들어간 종목의 재무 표를 만들어 data/ 에 넣는다 (DART_API_KEY 필요)."""
+    folder = folder_of(folder)
+    prices, universe, stocks, index_df, old = read_dataset(folder)
+    codes = sorted(set(universe["code"].astype(str)))
+    end = prices["date"].max()
+    log(f"재무 표를 만듭니다: 투자 대상에 들어간 {len(codes)}종목, {first_year}~{end.year - 1} 사업연도")
+    fund_df = fundamentals.cut(fundamentals.build(codes, first_year, end.year - 1, log=log), end)
+    files = dataset_bytes(prices, universe, stocks, index_df, fund_df)
+    manifest = make_manifest(files, prices, universe, stocks, old.get("top_n", cfg.top_n), note=old.get("note", ""))
+    write_dataset(folder, files, manifest)
+    return fund_df, manifest
 
 
 # ---------------------------------------------------------------- 묶기 · 풀기 · 확인
@@ -393,7 +415,11 @@ def pack(cfg, end=None, folder=None, out=None):
     prices, universe, stocks = cut_dataset(prices, universe, end)
     if index_df is not None:
         index_df = index_df[pd.to_datetime(index_df["date"]) <= end]
-    files = dataset_bytes(prices, universe, stocks, index_df)
+    fund_df = fundamentals.read(folder_of(folder))
+    if fund_df is not None:  # 그 날까지 공시된 것 + 그 날까지 데이터에 있는 종목만 (나중에 상위권에 들 회사가 새지 않게)
+        fund_df = fundamentals.cut(fund_df, end)
+        fund_df = fund_df[fund_df["code"].isin(set(prices["code"]))].reset_index(drop=True)
+    files = dataset_bytes(prices, universe, stocks, index_df, fund_df)
     manifest = make_manifest(files, prices, universe, stocks, old.get("top_n", cfg.top_n), note=f"pack end={end.date()}")
     out = Path(out) if out else OUTPUTS / "share" / f"stock-ai-kit-data_{manifest['start']}_{manifest['end']}.zip"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -673,6 +699,7 @@ def load_panel(cfg, folder=None, full=False):
     stocks = pd.read_csv(folder / "stocks.csv", dtype={"code": str}, encoding="utf-8-sig")
     panel = Panel(prices, universe, stocks, cfg.adjust_anchor)
     panel._s["sectors"] = load_sectors()
+    panel._s["fund"] = fundamentals.read(folder)
     if cfg.research_lock and not full:
         cut = int(panel.dates.searchsorted(cfg.research_end, side="right")) - 1
         if 0 <= cut < len(panel.dates) - 1:

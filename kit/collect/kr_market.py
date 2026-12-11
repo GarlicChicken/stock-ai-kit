@@ -69,6 +69,68 @@ def daum_flow(code, pages):
     })
 
 
+def _num(v, pct=False):
+    s = str(v if v is not None else "").replace(",", "").replace("+", "").replace("%", "").strip()
+    try:
+        return float(s) if pct else int(float(s))
+    except ValueError:
+        return None
+
+
+_NAVER_M = {"Referer": "https://m.stock.naver.com/"}
+
+
+@source(id="kr.flow.naver", endpoint="https://m.stock.naver.com/api/stock/005930/trend?pageSize=60&bizdate=20160415",
+        name="종목별 외국인 · 기관 · 개인 순매수 (과거 날짜 지정)", group="flow", region="kr", level="company",
+        freq="일", start="2005-01", provider="네이버 증권", url="https://m.stock.naver.com", official=False,
+        lag="당일 저녁", verified="2026-12-11",
+        note="순매수는 주식 수. 2005년 초부터 날짜를 지정해 거슬러 받는다(한 번에 60거래일). kr.flow.daum 은 2022년부터라 그 앞은 이것을 쓴다. 비공식 주소라 소량만.",
+        params={"code": ("005930", "종목코드 6자리"), **P_RANGE})
+def naver_flow(code, start, end):
+    s = ymd(start, "2005-12-01")
+    cur = ymd(end, pd.Timestamp.today()) + pd.Timedelta(days=1)  # bizdate 앞날부터 온다
+    rows = []
+    while cur > s:
+        data = get_json(f"https://m.stock.naver.com/api/stock/{code}/trend", host="naver-m", interval=0.2,
+                        params={"pageSize": 60, "bizdate": cur.strftime("%Y%m%d")}, headers=_NAVER_M)
+        if not isinstance(data, list) or not data:
+            break
+        rows += data
+        nxt = pd.Timestamp(min(d["bizdate"] for d in data))
+        if nxt >= cur:
+            break
+        cur = nxt
+    cols = ["date", "code", "foreign_net", "institution_net", "individual_net", "foreign_rate", "close", "volume"]
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    df = pd.DataFrame(rows).drop_duplicates("bizdate")
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["bizdate"], format="%Y%m%d"), "code": code,
+        "foreign_net": df["foreignerPureBuyQuant"].map(_num), "institution_net": df["organPureBuyQuant"].map(_num),
+        "individual_net": df["individualPureBuyQuant"].map(_num), "foreign_rate": df["foreignerHoldRatio"].map(lambda v: _num(v, True)),
+        "close": df["closePrice"].map(_num), "volume": df.get("accumulatedTradingVolume", pd.Series(dtype=object)).map(_num),
+    })[cols]
+    return clip(out.sort_values("date").reset_index(drop=True), start, end)
+
+
+@source(id="kr.flow.naver_market", endpoint="https://m.stock.naver.com/api/index/KOSPI/trend?bizdate=20160415",
+        name="코스피 · 코스닥 투자자별 순매수 (하루씩, 과거 날짜 지정)", group="flow", region="kr", level="market",
+        freq="일", start="2005-01", provider="네이버 증권", url="https://m.stock.naver.com", official=False,
+        lag="당일 저녁", verified="2026-12-11",
+        note="개인 · 외국인 · 기관 순매수(억 원). 하루에 한 번 부르므로 1년이면 약 250번이다. 쉬는 날은 0이라 뺀다. 비공식 주소라 소량만.",
+        params={"market": ("KOSPI", "KOSPI · KOSDAQ"), "start": ("2016-01-01", "시작일"), "end": ("2016-01-31", "끝일")})
+def naver_market_flow(market, start, end):
+    rows = []
+    for d in pd.bdate_range(ymd(start), ymd(end, pd.Timestamp.today())):
+        j = get_json(f"https://m.stock.naver.com/api/index/{market}/trend", host="naver-m", interval=0.1,
+                     params={"bizdate": d.strftime("%Y%m%d")}, headers=_NAVER_M)
+        v = {k: _num(j.get(k)) for k in ("personalValue", "foreignValue", "institutionalValue")} if isinstance(j, dict) else {}
+        if any(v.values()):
+            rows.append({"date": d, "market": market, "individual": v["personalValue"], "foreign": v["foreignValue"],
+                         "institution": v["institutionalValue"]})
+    return pd.DataFrame(rows, columns=["date", "market", "individual", "foreign", "institution"])
+
+
 def _freesis(obj, start, end):
     body = {"dmSearch": {"tmpV40": "1000000", "tmpV41": "1", "tmpV1": "D",
                          "tmpV45": ymd(start, "2000-01-01").strftime("%Y%m%d"),
@@ -136,13 +198,14 @@ def upbit(market, days):
 
 
 @source(id="kr.price.marcap", name="전 종목 일별 시세 + 시가총액 (한 해 치)", group="price", region="kr", level="company",
-        freq="일", start="1995-05", provider="marcap 복사본 저장소 (개인)", url="https://github.com/suyblue/marcap",
-        official=False, lag="2024년 중반에서 멈춤", verified="2026-12-09",
-        note="수정주가가 아니다(분할 구간 주의). 원본 저장소는 사라졌고 개인 복사본이라 언제든 없어질 수 있다. 재배포 조건이 적혀 있지 않다.",
-        params={"year": (2023, "연도 (1995 ~ 2024)")})
+        freq="일", start="1995-05", provider="FinanceData/marcap (개인 저장소, 한국거래소 자료)", url="https://github.com/FinanceData/marcap",
+        official=False, lag="1~2 거래일 (올해 파일은 수시로 갱신)", verified="2026-12-11",
+        note="수정주가가 아니다(분할 구간 주의). 상장폐지 종목이 들어 있다. 키트의 kit data download 와 같은 원천. 2026-12-11 확인: 1995-05-02 ~ 2026-12-10. 재배포 조건이 적혀 있지 않다.",
+        params={"year": (2025, "연도 (1995 ~ 올해)")})
 def marcap(year):
-    r = http(f"https://github.com/suyblue/marcap/raw/master/data/marcap-{int(year)}.csv.gz", host="github", timeout=300)
-    df = pd.read_csv(io.BytesIO(r.content), compression="gzip", dtype={"Code": str})
+    r = http(f"https://github.com/FinanceData/marcap/raw/master/data/marcap-{int(year)}.parquet", host="github", timeout=300)
+    df = pd.read_parquet(io.BytesIO(r.content))
+    df["Code"] = df["Code"].astype(str).str.zfill(6)
     df = df.rename(columns={c: c.lower() for c in df.columns})
     df["date"] = pd.to_datetime(df["date"])
     return df

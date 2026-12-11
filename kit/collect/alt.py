@@ -1,5 +1,6 @@
 """대체 데이터: 관심도 · 커뮤니티 · 뉴스 제목 · 게임 · 날씨."""
 
+import html as _html
 import re
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
@@ -98,6 +99,89 @@ def google_news(query, start, end, lang):
     df = pd.DataFrame(rows, columns=["date", "title", "source", "link"])
     df["date"] = pd.to_datetime(df["date"], errors="coerce", utc=True).dt.tz_convert("Asia/Seoul").dt.tz_localize(None)
     return df
+
+
+NAVER_SECTIONS = {  # 이름: (대분류, 소분류)
+    "증권": (101, 258), "금융": (101, 259), "부동산": (101, 260), "산업": (101, 261), "글로벌경제": (101, 262),
+    "경제일반": (101, 263), "생활경제": (101, 310), "중기벤처": (101, 771),
+    "대통령실": (100, 264), "국회정당": (100, 265), "행정": (100, 266), "국방외교": (100, 267), "북한": (100, 268), "정치일반": (100, 269),
+    "사건사고": (102, 249), "교육": (102, 250), "노동": (102, 251), "환경": (102, 252), "사회일반": (102, 257),
+    "생활문화일반": (103, 245), "건강": (103, 241), "자동차": (103, 239),
+    "아시아": (104, 231), "미국중남미": (104, 232), "유럽": (104, 233), "중동아프리카": (104, 234), "세계일반": (104, 322),
+    "모바일": (105, 731), "인터넷": (105, 226), "통신": (105, 227), "IT일반": (105, 230), "보안": (105, 732), "게임": (105, 229), "과학일반": (105, 228),
+}
+_NEWS_ITEM = re.compile(r'<a href="(https://n\.news\.naver\.com/(?:mnews/)?article/(\d+)/(\d+))[^"]*" class="sa_text_title[^"]*"[^>]*>\s*'
+                        r'<strong class="sa_text_strong">(.*?)</strong>.*?(?:<div class="sa_text_lede">(.*?)</div>)?\s*'
+                        r'<div class="sa_text_info">.*?<div class="sa_text_press">(.*?)</div>', re.S)
+
+
+def _news_items(text):
+    out = []
+    for url, oid, aid, title, lede, press in _NEWS_ITEM.findall(text):
+        out.append({"title": _html.unescape(title).strip(), "lede": _html.unescape(lede or "").strip(),
+                    "press": _html.unescape(press).strip(), "url": url, "oid": oid, "aid": aid})
+    return out
+
+
+@source(id="kr.news.naver_section", endpoint="https://news.naver.com/breakingnews/section/101/258?date=20160415",
+        name="날짜별 뉴스 목록 (발행일 기준, 경제 · 정치 · 사회 · 세계 · IT · 생활, 제목 · 첫 문장 · 언론사)", group="text", region="kr", level="market", freq="일",
+        start="2008 전후까지 확인", provider="네이버 뉴스", url="https://news.naver.com", official=False, lag="실시간",
+        verified="2026-12-11",
+        note="검색이 아니라 그날 실제로 발행된 기사 목록이다(2016-04-15 표본 12건의 입력 시각이 모두 그날). 한 쪽 36건, 하루 증권 섹션은 수백~천 건(2016-04-15 944건, 27쪽). "
+             "section: 증권 · 금융 · 부동산 · 산업 · 글로벌경제 · 경제일반 · 대통령실 · 국회정당 · 북한 · 정치일반 · 사건사고 · 사회일반 · 세계일반 · 미국중남미 · 아시아 · IT일반 · 생활문화일반 등 (kit.collect.alt.NAVER_SECTIONS). 연예는 kr.news.naver_entertain. 본문은 받지 않는다. 비공식 주소라 소량만.",
+        params={"date": ("2016-04-15", "날짜 (하루)"), "section": ("증권", "섹션 이름"), "pages": (3, "받을 쪽 수 (0이면 그날 전부)")})
+def naver_news_section(date, section, pages):
+    day = ymd(date).strftime("%Y%m%d")
+    sid1, sid2 = NAVER_SECTIONS.get(section, (101, section))
+    t = http(f"https://news.naver.com/breakingnews/section/{sid1}/{sid2}", host="naver-news", interval=0.3, params={"date": day}).text
+    rows = [dict(r, page=1) for r in _news_items(t)]
+    cur = re.findall(r'data-cursor="(\d+)"', t)
+    has_next = re.findall(r'data-has-next="(\w+)"', t)
+    page, limit = 2, int(pages) if int(pages) > 0 else 200
+    while cur and page <= limit and (not has_next or has_next[0] == "true"):
+        j = get_json("https://news.naver.com/section/template/SECTION_ARTICLE_LIST_FOR_LATEST", host="naver-news", interval=0.3,
+                     params={"sid": sid1, "sid2": sid2, "cluid": "", "pageNo": page, "date": day, "next": cur[0]})
+        h = (j.get("renderedComponent") or {}).get("SECTION_ARTICLE_LIST_FOR_LATEST", "")
+        items = _news_items(h)
+        if not items:
+            break
+        rows += [dict(r, page=page) for r in items]
+        cur = re.findall(r'data-cursor="(\d+)"', h)
+        has_next = re.findall(r'data-has-next="(\w+)"', h)
+        page += 1
+    df = pd.DataFrame(rows, columns=["title", "lede", "press", "url", "oid", "aid", "page"]).drop_duplicates("url")
+    df.insert(0, "section", section)
+    df.insert(0, "date", pd.Timestamp(ymd(date).date()))
+    return df.reset_index(drop=True)
+
+
+@source(id="kr.news.naver_entertain", endpoint="https://api-gw.entertain.naver.com/news/articles?date=20160415&page=1&pageSize=50&sid=106",
+        name="날짜별 연예 뉴스 목록 (발행일 · 시각, 제목 · 요약 · 언론사)", group="text", region="kr", level="market", freq="일",
+        start="2016 확인", provider="네이버 연예", url="https://entertain.naver.com", official=False, lag="실시간",
+        verified="2026-12-11", note="그날 발행된 연예 기사 목록. 기사마다 입력 시각(articleDateTime)이 온다. 하루 수천 건(2016-04-15 5,108건)이라 pages로 앞쪽만 받는다. 비공식 주소라 소량만.",
+        params={"date": ("2016-04-15", "날짜 (하루)"), "pages": (1, "받을 쪽 수 (한 쪽 50건)")})
+def naver_entertain(date, pages):
+    day = ymd(date).strftime("%Y%m%d")
+    rows = []
+    for page in range(1, int(pages) + 1):
+        j = get_json("https://api-gw.entertain.naver.com/news/articles", host="naver-news", interval=0.3,
+                     params={"date": day, "page": page, "pageSize": 50, "sid": 106})
+        items = ((j or {}).get("result") or {}).get("newsList") or []
+        rows += items
+        if len(items) < 50:
+            break
+    df = pd.DataFrame(rows)
+    cols = ["date", "section", "time", "title", "lede", "press", "url", "oid", "aid", "page"]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    out = pd.DataFrame({
+        "date": pd.Timestamp(ymd(date).date()), "section": "연예",
+        "time": pd.to_datetime(df.get("articleDateTime"), errors="coerce"),
+        "title": df["title"].map(lambda x: _html.unescape(str(x))),
+        "lede": df.get("subContent", "").map(lambda x: _html.unescape(str(x or ""))[:200]),
+        "press": df.get("officeName"), "url": df.get("url"), "oid": df.get("oid"), "aid": df.get("aid"), "page": 1,
+    })
+    return out[cols].drop_duplicates("url").reset_index(drop=True)
 
 
 @source(id="alt.telegram", name="텔레그램 공개 채널 글", group="text", region="kr", level="market", freq="수시",

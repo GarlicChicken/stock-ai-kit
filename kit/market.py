@@ -21,6 +21,10 @@ class Market:
     market.name(code) · market.market(code)  종목 이름(그날 기준) · 시장
     market.sector(code)  업종 (섹터분산용. 키트 업종표 기준, 없으면 '미분류')
     market.sectors(codes) 여러 종목의 업종 (Series)
+    market.fundamentals() 오늘 알 수 있는 가장 최근 사업연도 재무 (index=종목코드, 열: year · sales · op_income ·
+                         net_income · assets · liabilities · equity · available_date). years=3 이면 최근 3개 사업연도.
+                         사업보고서가 공시된 '다음 날'부터 보인다. 금융업은 2023 사업연도부터만 있다.
+    market.ratios(codes) 오늘 시가총액 기준 PER · PBR · PSR · ROE · 부채비율 · 영업이익률 (DataFrame)
     """
 
     def __init__(self, panel, i, holdings=None):
@@ -69,6 +73,16 @@ class Market:
         codes = self.codes if codes is None else list(codes)
         table = self._panel._s.get("sectors", {})
         return pd.Series([table.get(str(c), "미분류") for c in codes], index=codes, dtype="object")
+
+    def fundamentals(self, years=1):
+        from . import fundamentals as F
+        return F.asof(self._panel._s.get("fund"), self.today, years=years)
+
+    def ratios(self, codes=None):
+        from . import fundamentals as F
+        codes = self.universe() if codes is None else list(codes)
+        cap = self._panel.marcap.iloc[self._i].reindex(codes)
+        return F.ratios(self.fundamentals(), cap)
 
     def __repr__(self):
         return f"Market(today={self.today.date()}, days={len(self.dates)}, universe={len(self.universe())})"

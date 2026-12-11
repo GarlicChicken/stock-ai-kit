@@ -117,7 +117,7 @@ def cmd_check(args):
     head("3. 데이터 (data 폴더)")
     cfg = load_config()
     print(f"     연구 기간 ~ {cfg.research_end.date()} · 모의투자 기간 {cfg.compare_start.date()} ~ {cfg.compare_end.date()} · "
-          f"시작 금액 {won(cfg.initial_cash)}")
+          f"시작 금액 {won(cfg.initial_cash)}" + (f" · {cfg.round_name}" if cfg.round_name else ""))
     info = data.describe(None)
     if info is None:
         warn("아직 데이터가 없습니다.")
@@ -140,6 +140,37 @@ def cmd_check(args):
 
 
 # ---------------------------------------------------------------- sources
+
+def cmd_round(args):
+    """config/rounds.toml 의 라운드 보기 · 바꾸기."""
+    import re as _re
+    from .config import load_rounds
+    from .paths import CONFIG
+
+    path = CONFIG / "rounds.toml"
+    active, rounds = load_rounds(path)
+    if not rounds:
+        raise KitError("config/rounds.toml 에 라운드가 없습니다.")
+    if args.n is not None:
+        n = int(args.n)
+        if not 0 <= n <= len(rounds):
+            raise KitError(f"0 ~ {len(rounds)} 사이로 적어 주세요 (0 = 라운드 끄기).")
+        text = path.read_text(encoding="utf-8")
+        text, k = _re.subn(r"(?m)^active\s*=\s*\d+", f"active = {n}", text, count=1)
+        if not k:
+            raise KitError("rounds.toml 에서 'active = ' 줄을 찾지 못했습니다.")
+        path.write_text(text, encoding="utf-8")
+        active = n
+        ok("라운드를 끕니다 (kit.toml 의 기간을 씁니다)" if n == 0 else f"{rounds[n - 1].get('name', n)} 로 바꿨습니다")
+    for i, r in enumerate(rounds, 1):
+        mark = "▶" if i == active else " "
+        print(f"  {mark} {i}. {r.get('name', '')}: 연구 ~ {r['research_end']} · 모의투자 {r['compare_start']} ~ {r['compare_end']}")
+    cfg = load_config()
+    print(f"     지금 설정: 연구 ~ {cfg.research_end.date()} · 모의투자 {cfg.compare_start.date()} ~ {cfg.compare_end.date()}"
+          + (f" ({cfg.round_name})" if cfg.round_name else " (라운드 꺼짐)"))
+    if active:
+        print(f"     참가자용 데이터 묶기: uv run kit data pack --end {cfg.research_end.date()}")
+
 
 def cmd_sources(args):
     from . import sources
@@ -192,6 +223,11 @@ def cmd_data(args):
         print(f"     데이터 지문: {m['fingerprint']}")
         if folder:
             print(f"     이 데이터로 백테스트: uv run kit backtest <전략 파일> --data {args.data}")
+    elif args.action == "fundamentals":
+        t0 = time.time()
+        fund, m = data.add_fundamentals(cfg, folder=folder)
+        ok(f"재무 표를 {where}/fundamentals.parquet 에 넣었습니다 ({len(fund)}줄 · {fund['code'].nunique()}종목, {time.time() - t0:.0f}초)")
+        print("     전략에서: market.fundamentals() · market.ratios()  /  묶을 때(kit data pack) 함께 들어갑니다.")
     elif args.action == "pack":
         out, m = data.pack(cfg, end=args.end, folder=folder)
         ok(f"묶었습니다: {_rel(out)} ({out.stat().st_size / 1e6:.0f}MB)")
@@ -348,7 +384,7 @@ def cmd_submit(args):
     if not _guard_or_fail(path):
         return 1
     ok("파일 · 인터넷 접근 없음 · 종목코드 · 이름 · 날짜를 직접 적지 않음")
-    panel = data.load_panel(cfg, full=True)
+    panel = data.load_panel(cfg, folder=Path(args.data) if getattr(args, "data", None) else None, full=True)
     if panel.dates[0] > start or panel.dates[-1] < end - pd.Timedelta(days=5):
         raise KitError(f"데이터가 {panel.dates[0].date()} ~ {panel.dates[-1].date()}입니다. 기간 {start.date()} ~ {end.date()}이 "
                        "들어 있는 데이터가 필요합니다. 'uv run kit data download'로 데이터를 다시 받아 주세요.")
@@ -751,9 +787,13 @@ def build_parser():
 
     sub.add_parser("sources", help="데이터 출처 연결 점검").set_defaults(func=cmd_sources)
 
+    rd = sub.add_parser("round", help="라운드 보기 · 바꾸기 (config/rounds.toml, 0 = 끄기)")
+    rd.add_argument("n", nargs="?", help="바꿀 라운드 번호")
+    rd.set_defaults(func=cmd_round)
+
     d = sub.add_parser("data", help="데이터 받기 · 풀기 · 확인 · 분봉 쌓기")
-    d.add_argument("action", choices=["download", "pack", "unpack", "verify", "info", "calendar", "minute"],
-                   help="download 받기 · unpack zip 풀기 · verify 확인 · info 현황 · calendar 거래일 목록 · minute 분봉 쌓기 · pack 묶기(진행자)")
+    d.add_argument("action", choices=["download", "fundamentals", "pack", "unpack", "verify", "info", "calendar", "minute"],
+                   help="download 받기 · unpack zip 풀기 · verify 확인 · info 현황 · calendar 거래일 목록 · minute 분봉 쌓기 · fundamentals 재무 표 만들기(진행자, DART 키) · pack 묶기(진행자)")
     d.add_argument("file", nargs="?", help="unpack: zip 경로 · minute: 종목코드")
     d.add_argument("--start", help="시작일 (download 기본: 2000-01-01, 가장 이른 날: 1995-05-02)")
     d.add_argument("--end", help="끝 날짜 (download · pack 기본: 설정의 데이터 끝 · 최신까지는 today)")
@@ -787,6 +827,7 @@ def build_parser():
     s.add_argument("--team", help="팀 이름 (레이스에서 팀별 평균을 낼 때 씀)")
     s.add_argument("--start", help="기간 시작 (기본: 설정의 모의투자 기간)")
     s.add_argument("--end", help="기간 끝")
+    s.add_argument("--data", help="데이터 폴더 (기본: data). 진행자가 라운드별로 전체 데이터를 따로 둘 때")
     s.set_defaults(func=cmd_submit)
 
     v = sub.add_parser("validate", help="결과 CSV가 양식에 맞는지 점검")
