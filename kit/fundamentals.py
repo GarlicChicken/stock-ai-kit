@@ -99,8 +99,12 @@ def read(folder):
 
 
 def cut(df, end):
-    """end 까지 공시된 것만 (데이터 묶음을 자를 때)."""
-    return df[df["available_date"] <= pd.Timestamp(end)].reset_index(drop=True)
+    """end 까지 공시된 것만 (데이터 묶음을 자를 때). end 뒤의 정정일은 그때 몰랐던 정보라 지운다."""
+    end = pd.Timestamp(end)
+    out = df[df["available_date"] <= end].reset_index(drop=True)
+    if "revised_date" in out.columns:
+        out["revised_date"] = pd.to_datetime(out["revised_date"]).where(lambda s: s <= end)
+    return out
 
 
 def asof(df, today, years=1):

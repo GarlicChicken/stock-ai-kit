@@ -201,7 +201,10 @@ def run_backtest(strategy, panel, cfg, start=None, end=None):
             except KitError:
                 raise
             except Exception as ex:
-                raise KitError(f"{day.date()} decide()에서 오류: {type(ex).__name__}: {ex}") from ex
+                hint = ""
+                if "read-only" in str(ex):
+                    hint = " (market.data() 로 받은 표의 값은 고칠 수 없습니다. 고치려면 .copy() 로 복사해서 쓰세요)"
+                raise KitError(f"{day.date()} decide()에서 오류: {type(ex).__name__}: {ex}{hint}") from ex
             if raw is KEEP:
                 continue  # 이번에는 그대로 둔다
             pending = normalize_weights(raw, col, member[i], notes)

@@ -25,25 +25,32 @@
 ```
 uv run kit data download --start 2012-01-01          # 전체 데이터 (진행자 PC)
 uv run kit data fundamentals                         # 재무 표 (DART_API_KEY 필요)
+# (있으면) 추가 데이터를 data/db/ 에 두고 카탈로그 맞추기: uv run kit db index   (docs/db.md)
+uv run kit data pack --round 1                       # 1라운드 묶음: outputs/share/1라운드_연구용.zip
 uv run kit round 1                                   # 1라운드로 바꾸기 (0 = 끄기)
-uv run kit data pack --end 2016-04-14                # 참가자용: 그 날까지만 자른 zip
-# 참가자가 보낸 전략 파일을 전체 데이터로 계산
-uv run kit submit <전략 파일> --name <이름>
+# 참가자가 보낸 전략 파일(.py) · 직접 고른 종목(.csv)을 전체 데이터로 계산
+uv run kit submit <전략 파일 또는 종목 CSV> --name <이름> --team <팀>
 uv run kit race                                      # 결과 비교 화면
 uv run kit round 2                                   # 다음 라운드 ...
 ```
 
-- 묶음(zip)에는 그 날까지의 시세 · 투자 대상 · 지수와, **그 날까지 공시된 재무 중 그 날까지 데이터에 있던 종목의 것만** 들어간다. 나중에 상위권에 들어올 회사의 재무가 앞 라운드 묶음에 새지 않게 하기 위해서다.
+- 자르는 날은 그 라운드 **모의투자 시작 전날**(달력 기준)이다. 묶음에는 그날까지의 시세 · 투자 대상 · 지수와, **그날까지 공시된 재무 중 그날까지 데이터에 있던 종목의 것만** 들어간다(정정일이 그 뒤면 지움). 나중에 상위권에 들어올 회사의 재무가 앞 라운드 묶음에 새지 않게 하기 위해서다.
+- 추가 데이터(`data/db/`)가 있으면 같은 날로 잘라 함께 넣는다: 공개일이 그날 이하인 행만, 그때 발표값은 다음 정정일을 지우고, 투자 대상 종목만 모은 표는 그날까지의 투자 대상으로 거른다.
+- zip 맨 위에 `README.md` · `규칙.md` · `데이터_목록.md` 가 들어간다 (그 라운드 날짜 · 설정 · 카탈로그로 새로 씀).
 - 참가자 PC에는 뒤 구간 데이터가 아예 없으므로, 모의투자 결과는 진행자가 계산한다.
 
 ## 참가자
 
 ```
-uv run kit data unpack <받은 zip>
+uv run kit data unpack <받은 zip>                     # data/ 에 풀기. 문서는 data/docs/ 에
 uv run kit round 1                                   # 진행자가 알려 준 라운드
+uv run kit db list                                   # 추가 데이터 표 목록 (설명: data/docs/데이터_목록.md)
 uv run kit backtest <전략 파일>                       # 연구 데이터 끝까지만 돈다
 uv run kit lookahead <전략 파일>                      # 미래 데이터를 보지 않는지 점검
+uv run kit picks check picks/<이름>.csv              # 직접 고른 종목 점검 (docs/picks.md)
 ```
+
+제출은 두 가지다: 규칙 전략 파일(`strategies/*.py`) · 직접 고른 종목(`picks/*.csv`, 종목코드 · 비중 · 이유). 둘 다 같은 엔진 · 같은 결과 CSV 로 계산한다.
 
 ## 재무 (가치 전략)
 

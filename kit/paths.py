@@ -10,6 +10,7 @@ DATA = ROOT / "data"
 OUTPUTS = ROOT / "outputs"
 SUBMISSIONS = ROOT / "submissions"
 STRATEGIES = ROOT / "strategies"
+PICKS = ROOT / "picks"
 CACHE = ROOT / ".cache"
 
 SAMPLE = PACKAGE / "sample"

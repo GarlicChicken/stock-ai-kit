@@ -408,8 +408,19 @@ def cut_dataset(prices, universe, end):
     return finalize(p, u)
 
 
-def pack(cfg, end=None, folder=None, out=None):
-    """참가자에게 나눠 줄 zip을 만든다. 기본은 설정의 데이터 끝(data_end)까지."""
+def pack(cfg, end=None, folder=None, out=None, round_info=None, log=print):
+    """참가자에게 나눠 줄 zip을 만든다. 기본은 설정의 데이터 끝(data_end)까지.
+
+    round_info({no, name, research_end, compare_start, compare_end})가 있으면 그 라운드 묶음으로 만든다:
+    자르는 날은 모의투자 시작 전날, zip 맨 위에 README.md · 규칙.md · 데이터_목록.md 를 넣는다.
+    데이터 폴더에 추가 데이터(db/)가 있으면 같은 날로 잘라 함께 넣는다.
+    """
+    import tempfile
+
+    from . import db, packdocs
+
+    if round_info and not end:
+        end = pd.Timestamp(round_info["compare_start"]) - pd.Timedelta(days=1)
     end = pd.Timestamp(end) if end else cfg.data_end
     prices, universe, stocks, index_df, old = read_dataset(folder)
     prices, universe, stocks = cut_dataset(prices, universe, end)
@@ -421,17 +432,55 @@ def pack(cfg, end=None, folder=None, out=None):
         fund_df = fund_df[fund_df["code"].isin(set(prices["code"]))].reset_index(drop=True)
     files = dataset_bytes(prices, universe, stocks, index_df, fund_df)
     manifest = make_manifest(files, prices, universe, stocks, old.get("top_n", cfg.top_n), note=f"pack end={end.date()}")
-    out = Path(out) if out else OUTPUTS / "share" / f"stock-ai-kit-data_{manifest['start']}_{manifest['end']}.zip"
+    manifest["cut"] = f"{end:%Y-%m-%d}"
+    if round_info:
+        manifest["round"] = {k: str(v) for k, v in round_info.items()}
+        name = f"{round_info['no']}라운드_연구용.zip"
+    else:
+        name = f"stock-ai-kit-data_{manifest['start']}_{manifest['end']}.zip"
+    out = Path(out) if out else OUTPUTS / "share" / name
     out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, b in files.items():
-            z.writestr(f"data/{name}", b)
-        z.writestr("data/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_db = Path(tmp) / "db"
+        db_cat = None
+        if db.has_db(folder):
+            log(f"추가 데이터를 {end.date()}까지 자릅니다 ...")
+            db_cat = db.cut_all(folder_of(folder), end, universe, tmp_db, log=log)
+            if db_cat:
+                manifest["db_fingerprint"] = db.catalog_fingerprint(db_cat)
+                manifest["db_tables"] = len(db_cat["datasets"])
+        docs = packdocs.render(cfg, manifest, db_cat, round_info)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for doc_name, text in docs.items():
+                z.writestr(doc_name, text.encode("utf-8"))
+            for name_, b in files.items():
+                z.writestr(f"data/{name_}", b)
+            z.writestr("data/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            if db_cat:
+                for p in sorted(tmp_db.rglob("*")):
+                    if p.is_file():
+                        z.write(p, f"data/db/{p.relative_to(tmp_db).as_posix()}")
     return out, manifest
 
 
+DOCS_DIR = "docs"  # 묶음의 README · 규칙 · 데이터 목록이 풀리는 곳 (data/docs/)
+
+
+def _safe_member(name):
+    parts = [x for x in name.replace("\\", "/").split("/") if x not in ("", ".")]
+    if not parts or ".." in parts or ":" in parts[0]:
+        return None
+    return parts
+
+
 def unpack(zip_path, folder=None):
-    """진행자가 나눠 준 데이터 zip을 data/에 푼다."""
+    """진행자가 나눠 준 데이터 zip을 data/에 푼다.
+
+    키트 데이터(prices.parquet 등)는 data/ 에, 추가 데이터(db/)는 data/db/ 에, 맨 위 문서(*.md)는 data/docs/ 에 둔다.
+    이전 묶음의 추가 데이터 · 문서는 지우고 새로 푼다.
+    """
+    import shutil
+
     zip_path = Path(zip_path)
     if not zip_path.exists():
         raise KitError(f"파일이 없습니다: {zip_path}")
@@ -439,14 +488,28 @@ def unpack(zip_path, folder=None):
     folder.mkdir(parents=True, exist_ok=True)
     found = set()
     with zipfile.ZipFile(zip_path) as z:
-        for info in z.infolist():
-            name = Path(info.filename).name
-            if info.is_dir() or name not in FILES:
+        infos = [i for i in z.infolist() if not i.is_dir()]
+        if not any(Path(i.filename).name == "prices.parquet" for i in infos):
+            raise KitError("zip 안에 prices.parquet이 없습니다. 진행자가 나눠 준 데이터 파일이 맞는지 확인해 주세요.")
+        for sub in ("db", DOCS_DIR):  # 이전 묶음의 것 정리
+            if (folder / sub).exists():
+                shutil.rmtree(folder / sub)
+        for info in infos:
+            parts = _safe_member(info.filename)
+            if parts is None:
                 continue
-            (folder / name).write_bytes(z.read(info))
-            found.add(name)
-    if "prices.parquet" not in found:
-        raise KitError("zip 안에 prices.parquet이 없습니다. 진행자가 나눠 준 데이터 파일이 맞는지 확인해 주세요.")
+            if "db" in parts[:-1]:
+                rel = parts[parts.index("db") + 1:]
+                dest = folder / "db" / Path(*rel)
+            elif len(parts) == 1 and parts[0].lower().endswith(".md"):
+                dest = folder / DOCS_DIR / parts[0]
+            elif parts[-1] in FILES:
+                dest = folder / parts[-1]
+                found.add(parts[-1])
+            else:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(info))
     for name in set(FILES[:-1]) - found:
         if (folder / name).exists():
             (folder / name).unlink()  # 이전 데이터의 남은 파일 정리
@@ -454,7 +517,9 @@ def unpack(zip_path, folder=None):
 
 
 def verify(folder=None):
-    """폴더의 파일이 manifest.json에 적힌 지문과 같은지 확인한다."""
+    """폴더의 파일이 manifest.json(키트 데이터) · db/catalog.json(추가 데이터)에 적힌 지문과 같은지 확인한다."""
+    from . import db
+
     folder = folder_of(folder)
     mpath = folder / "manifest.json"
     if not (folder / "prices.parquet").exists():
@@ -466,6 +531,14 @@ def verify(folder=None):
         p = folder / name
         if not p.exists() or sha256_file(p) != digest:
             return False, f"{name}이(가) 받았을 때와 다릅니다 (수정되었거나 손상됨)."
+    if db.has_db(folder):
+        good, bad = db.verify(folder)
+        if not good:
+            return False, "추가 데이터 " + bad[0] + (f" 외 {len(bad) - 1}개" if len(bad) > 1 else "")
+        if manifest.get("db_fingerprint") and db.fingerprint(folder) != manifest["db_fingerprint"]:
+            return False, "추가 데이터 목록(db/catalog.json)이 받았을 때와 다릅니다."
+    elif manifest.get("db_fingerprint"):
+        return False, "추가 데이터(db 폴더)가 없습니다. zip 을 다시 풀어 주세요."
     return True, manifest
 
 
@@ -700,6 +773,8 @@ def load_panel(cfg, folder=None, full=False):
     panel = Panel(prices, universe, stocks, cfg.adjust_anchor)
     panel._s["sectors"] = load_sectors()
     panel._s["fund"] = fundamentals.read(folder)
+    from .db import Store
+    panel._s["db"] = Store(folder, universe)
     if cfg.research_lock and not full:
         cut = int(panel.dates.searchsorted(cfg.research_end, side="right")) - 1
         if 0 <= cut < len(panel.dates) - 1:

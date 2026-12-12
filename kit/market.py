@@ -25,6 +25,10 @@ class Market:
                          net_income · assets · liabilities · equity · available_date). years=3 이면 최근 3개 사업연도.
                          사업보고서가 공시된 '다음 날'부터 보인다. 금융업은 2023 사업연도부터만 있다.
     market.ratios(codes) 오늘 시가총액 기준 PER · PBR · PSR · ROE · 부채비율 · 영업이익률 (DataFrame)
+    market.data(이름)    추가 데이터(data/db) 표 하나에서 오늘 알 수 있는 행 (공개일이 오늘보다 앞선 행). days=60 이면
+                         기준일이 최근 60일(달력) 안인 행만, codes=[...] 이면 그 종목만. 이름 목록: market.datasets()
+                         예: market.data("macro/ecos_기준금리") · market.data("flows/stocks", days=30)
+    market.latest(이름)  그 표의 가장 최근 행. 종목 표는 종목마다 한 줄(index=종목코드)
     """
 
     def __init__(self, panel, i, holdings=None):
@@ -83,6 +87,22 @@ class Market:
         codes = self.universe() if codes is None else list(codes)
         cap = self._panel.marcap.iloc[self._i].reindex(codes)
         return F.ratios(self.fundamentals(), cap)
+
+    def _db(self):
+        s = self._panel._s
+        if s.get("db") is None:
+            from .db import Store
+            s["db"] = Store(None, s.get("universe"))
+        return s["db"]
+
+    def datasets(self):
+        return self._db().names()
+
+    def data(self, name, days=None, codes=None):
+        return self._db().view(name, self.today, days=days, codes=codes)
+
+    def latest(self, name, by=None):
+        return self._db().latest(name, self.today, by=by)
 
     def __repr__(self):
         return f"Market(today={self.today.date()}, days={len(self.dates)}, universe={len(self.universe())})"

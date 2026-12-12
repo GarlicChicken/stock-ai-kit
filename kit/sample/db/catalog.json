@@ -1,0 +1,65 @@
+{
+ "format": "stock-ai-kit-db/1",
+ "categories": {
+  "sample": "설치 점검용 가상 자료"
+ },
+ "datasets": {
+  "sample/flows": {
+   "file": "sample/flows.csv",
+   "title": "가상 종목별 외국인 순매수 (주)",
+   "category": "sample",
+   "source": "가상",
+   "freq": "주",
+   "lag": "1일 뒤",
+   "revised_later": false,
+   "kind": "table",
+   "code_column": "code",
+   "universe_only": true,
+   "columns": {
+    "date": "기준일",
+    "code": "종목코드",
+    "foreign_net": "외국인 순매수 (주)",
+    "avail_date": "공개일"
+   },
+   "note": ""
+  },
+  "sample/rate": {
+   "file": "sample/rate.csv",
+   "title": "가상 월별 금리 (%)",
+   "category": "sample",
+   "source": "가상",
+   "freq": "월",
+   "lag": "1달 14일 뒤",
+   "revised_later": false,
+   "kind": "table",
+   "code_column": null,
+   "universe_only": false,
+   "columns": {
+    "date": "기준일",
+    "value": "금리 (%)",
+    "avail_date": "공개일"
+   },
+   "note": ""
+  },
+  "sample/vintage": {
+   "file": "sample/vintage.csv",
+   "title": "가상 월별 지표 그때 발표값",
+   "category": "sample",
+   "source": "가상",
+   "freq": "월",
+   "lag": "발표일 (known_from)",
+   "revised_later": true,
+   "kind": "vintage",
+   "code_column": null,
+   "universe_only": false,
+   "columns": {
+    "date": "기준일",
+    "value": "그때 발표된 값",
+    "known_from": "발표일",
+    "known_to": "통하던 마지막 날 (비면 아직 이 값)",
+    "avail_date": "공개일"
+   },
+   "note": "한 달 뒤 한 번 고쳐진다"
+  }
+ }
+}

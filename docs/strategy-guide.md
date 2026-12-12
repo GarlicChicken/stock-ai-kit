@@ -65,6 +65,9 @@ def decide(market):
 | `market.codes` | 데이터에 있는 모든 종목코드 (지금은 투자 대상이 아닌 종목도 포함) |
 | `market.market(code)` | 그날 기준 시장(KOSPI/KOSDAQ) |
 | `market.sector(code)` · `market.sectors(codes)` | 업종 (섹터분산용, 아래 참고) |
+| `market.fundamentals()` · `market.ratios()` | 재무 (사업보고서) · PER · PBR · ROE 등 ([라운드 · 재무](rounds.md)) |
+| `market.data(이름, days=, codes=)` | 추가 데이터 표에서 오늘 알 수 있는 행 (공개일 다음 날부터). 예: `market.data("macro/ecos_기준금리")` ([추가 데이터](db.md)) |
+| `market.latest(이름)` · `market.datasets()` | 그 표의 가장 최근 행 (종목 표는 종목마다 한 줄) · 쓸 수 있는 표 이름 목록 |
 
 - 가격 표는 수정주가입니다(액면분할 · 증자 등을 반영해 2024-12-30 종가를 실제 가격과 맞춘 값). 그래서 오래전 가격은 그때 실제 가격과 다릅니다. 그날 실제 가격은 `market.price()`로 봅니다.
 - 상장 전 · 상장폐지 뒤 날짜는 값이 비어 있습니다(NaN). 표에는 투자 대상이 아닌 종목도 있으니, 전체 표로 순위를 매길 때는 `market.tradable()`로 걸러 씁니다.
@@ -82,6 +85,26 @@ def decide(market):
 | `scale(weights, ratio)` | 비중을 ratio배로 (예: 0.5 = 절반만 투자하고 나머지는 현금) |
 
 pandas로 직접 계산해도 됩니다. 예: 최근 20일 평균 거래대금 `market.amount.iloc[-20:].mean()`, 오늘 시가총액 `market.marcap.iloc[-1]`
+
+## 추가 데이터 쓰기 (`market.data`)
+
+라운드 묶음에는 시세 · 재무 말고도 거시 지표 · 수급 · 공시 · 리포트 · 뉴스 표가 들어 있습니다 (`uv run kit db list`, 설명: `data/docs/데이터_목록.md`).
+
+```python
+def decide(market):
+    codes = market.tradable()
+    flow = market.data("flows/stocks", days=30, codes=codes)          # 최근 30일 종목별 수급
+    buy = flow.groupby("code")["foreign_net"].sum()                    # 외국인 순매수 합 (주)
+    rate = market.data("macro/ecos_국고채3년", days=120)                # 최근 120일 금리
+    rising = len(rate) > 60 and rate["value"].iloc[-1] > rate["value"].iloc[-60]
+    weights = equal_weight(top(buy, 10))
+    return scale(weights, 0.5) if rising else weights
+```
+
+- 공개일 다음 날부터 보입니다. 월별 지표는 그달이 끝나고 한참 뒤에야 보이니, 마지막 행의 `date` 가 생각보다 이를 수 있습니다.
+- 받은 표의 값은 고치지 않습니다 (읽기 전용). 고쳐 쓰려면 `.copy()`.
+- 표 이름(`"flows/stocks"` 등)은 글자로 적어도 됩니다. 종목 · 업종 이름이나 날짜를 적어 거르는 것은 안 됩니다.
+- 자세한 규칙: [추가 데이터](db.md)
 
 ## 업종 (섹터분산)
 

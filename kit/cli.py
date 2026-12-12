@@ -18,7 +18,7 @@ from . import __version__, data, guard, lookahead
 from .config import load_config
 from .console import KitError, fail, head, ok, pct, setup, warn, won
 from .engine import run_backtest
-from .paths import OUTPUTS, ROOT, SAMPLE, STRATEGIES, SUBMISSIONS, TEMPLATES
+from .paths import OUTPUTS, PICKS, ROOT, SAMPLE, STRATEGIES, SUBMISSIONS, TEMPLATES
 from .report import save_result
 from .strategy import load_strategy, rebalance_label
 
@@ -50,6 +50,9 @@ def _sample_run(update=False):
     cut = data.fingerprint(data.dataset_bytes(*data.cut_dataset(prices, universe, mid)))
     fresh = data.fingerprint(data.dataset_bytes(*data.build_dataset(load, years, cfg.data_start, mid, cfg.top_n)))
     panel = data.Panel(prices, universe, stocks, cfg.adjust_anchor)
+    from .db import Store
+
+    panel._s["db"] = Store(SAMPLE, universe)  # 추가 데이터(가상): kit/sample/db
     results = {"data": {"fingerprint": fp, "delisted": int(stocks["delisted"].sum()), "cut_matches": cut == fresh}}
     from . import result as spec
 
@@ -65,6 +68,12 @@ def _sample_run(update=False):
         again = spec.replay(res.weights, panel, cfg, res.equity["date"].iloc[0], res.equity["date"].iloc[-1])
         replays &= spec.compare(res.equity, again.equity)[0]
     results["spec"] = {"result_csv": digest.hexdigest()[:8], "valid": bool(valid), "replay_matches": bool(replays)}
+    # 추가 데이터: 공개일 · 그때 발표값 · 투자 대상 규칙, 자른 데이터로 돌려도 결정이 같은지
+    store = panel._s["db"]
+    day = pd.Timestamp("2021-01-04")
+    seen = {k: len(store.view(k, day)) for k in store.names()}
+    same, _ = lookahead.check(SAMPLE / "strategies" / "data_signal.py", panel, cfg, cfg.data_start, cfg.research_end)
+    results["db"] = {"tables": len(seen), "rows_2021_01_04": seen, "lookahead": bool(same)}
     expected_path = SAMPLE / "expected.json"
     if update:
         expected_path.write_bytes((json.dumps(results, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -105,6 +114,10 @@ def cmd_check(args):
                 good = same and got["cut_matches"]
                 all_ok &= good
                 (ok if good else fail)(f"데이터 만들기   지문 {got['fingerprint']} · 상장폐지 {got['delisted']}종목 · 기간 자르기 일치")
+            elif key == "db":
+                good = same and got["lookahead"]
+                all_ok &= good
+                (ok if good else fail)(f"추가 데이터     표 {got['tables']}개 · 공개일 · 그때 발표값 · 투자 대상 규칙 · 미래 데이터 검사 통과")
             else:
                 (ok if same else fail)(f"{key:<14} 최종 자산 {won(got['final_equity']):>14} · 거래 {got['trades']}건")
         if set(results) != set(expected):
@@ -128,6 +141,8 @@ def cmd_check(args):
         (ok if good else warn)(f"{info['start']} ~ {info['end']} · 매달 시가총액 상위 {info.get('top_n')}종목 · "
                                f"전체 {info['codes']}종목(상장폐지 {info.get('delisted', 0)})")
         print(f"     데이터 지문: {info['fingerprint']}  (진행자 화면의 지문과 같으면 같은 데이터입니다)")
+        if info.get("db_fingerprint"):
+            print(f"     추가 데이터: 표 {info.get('db_tables')}개 · 지문 {info['db_fingerprint']} (data/db, 목록: uv run kit db list)")
         if not good:
             warn(detail)
 
@@ -159,7 +174,7 @@ def cmd_round(args):
         text, k = _re.subn(r"(?m)^active\s*=\s*\d+", f"active = {n}", text, count=1)
         if not k:
             raise KitError("rounds.toml 에서 'active = ' 줄을 찾지 못했습니다.")
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         active = n
         ok("라운드를 끕니다 (kit.toml 의 기간을 씁니다)" if n == 0 else f"{rounds[n - 1].get('name', n)} 로 바꿨습니다")
     for i, r in enumerate(rounds, 1):
@@ -169,7 +184,7 @@ def cmd_round(args):
     print(f"     지금 설정: 연구 ~ {cfg.research_end.date()} · 모의투자 {cfg.compare_start.date()} ~ {cfg.compare_end.date()}"
           + (f" ({cfg.round_name})" if cfg.round_name else " (라운드 꺼짐)"))
     if active:
-        print(f"     참가자용 데이터 묶기: uv run kit data pack --end {cfg.research_end.date()}")
+        print(f"     참가자용 데이터 묶기: uv run kit data pack --round {active}  (자르는 날 = 모의투자 시작 전날)")
 
 
 def cmd_sources(args):
@@ -229,18 +244,29 @@ def cmd_data(args):
         ok(f"재무 표를 {where}/fundamentals.parquet 에 넣었습니다 ({len(fund)}줄 · {fund['code'].nunique()}종목, {time.time() - t0:.0f}초)")
         print("     전략에서: market.fundamentals() · market.ratios()  /  묶을 때(kit data pack) 함께 들어갑니다.")
     elif args.action == "pack":
-        out, m = data.pack(cfg, end=args.end, folder=folder)
+        round_info = _round_info(args.round)
+        out, m = data.pack(cfg, end=args.end, folder=folder, out=args.out, round_info=round_info)
         ok(f"묶었습니다: {_rel(out)} ({out.stat().st_size / 1e6:.0f}MB)")
-        print(f"     기간 {m['start']} ~ {m['end']} · 전체 {m['codes']}종목(상장폐지 {m['delisted']}) · 데이터 지문: {m['fingerprint']}")
+        print(f"     자르는 날 {m['cut']} · 시세 {m['start']} ~ {m['end']} · 전체 {m['codes']}종목(상장폐지 {m['delisted']}) · 지문 {m['fingerprint']}")
+        if m.get("db_tables"):
+            print(f"     추가 데이터 표 {m['db_tables']}개 · 지문 {m['db_fingerprint']}")
+        print("     zip 맨 위: README.md · 규칙.md · 데이터_목록.md")
     elif args.action == "unpack":
         if not args.file:
             raise KitError("zip 파일 경로를 적어 주세요. 예: uv run kit data unpack C:/Users/me/Downloads/data.zip")
         good, m = data.unpack(args.file, folder=folder)
-        if good:
-            ok(f"풀었습니다: {m['start']} ~ {m['end']} · 전체 {m['codes']}종목(상장폐지 {m['delisted']}) · 지문 {m['fingerprint']}")
-        else:
+        if not good:
             fail(m)
             return 1
+        ok(f"풀었습니다: {m['start']} ~ {m['end']} · 전체 {m['codes']}종목(상장폐지 {m['delisted']}) · 지문 {m['fingerprint']}")
+        if m.get("db_tables"):
+            print(f"     추가 데이터 {where}/db: 표 {m['db_tables']}개 · 지문 {m['db_fingerprint']}  (목록: uv run kit db list)")
+        docs = (folder or data.DATA) / data.DOCS_DIR
+        if docs.exists():
+            print(f"     먼저 읽을 문서: {_rel(docs)}/README.md · 규칙.md · 데이터_목록.md")
+        r = m.get("round")
+        if r and str(r.get("no")) and cfg.round_name != r.get("name"):
+            warn(f"이 묶음은 {r.get('name')} 용입니다. 'uv run kit round {r.get('no')}' 로 라운드를 맞춰 주세요.")
     elif args.action == "verify":
         good, m = data.verify(folder)
         if good:
@@ -254,6 +280,10 @@ def cmd_data(args):
             warn(f"{where} 폴더에 데이터가 없습니다.")
             return 1
         print(json.dumps({k: v for k, v in m.items() if k != "files"}, ensure_ascii=False, indent=2))
+        from . import db
+        if db.has_db(folder):
+            t = db.datasets(folder)
+            print(f"추가 데이터 {where}/db: 표 {len(t)}개 · " + " · ".join(f"{k} {v}" for k, v in t["category"].value_counts().sort_index().items()))
     elif args.action == "calendar":
         panel = data.load_panel(cfg, folder)
         days = panel.dates
@@ -277,6 +307,21 @@ def cmd_data(args):
         path, rows = data.save_minute(code, interval=args.interval, days=args.days, market=market)
         ok(f"{_rel(path)} 에 쌓았습니다 (지금 {rows:,}줄)")
     return 0
+
+
+def _round_info(n=None):
+    """--round N (없으면 지금 라운드). 라운드가 꺼져 있으면 None."""
+    from .config import load_rounds
+
+    active, rounds = load_rounds()
+    n = int(n) if n is not None else active
+    if not n:
+        return None
+    if not 1 <= n <= len(rounds):
+        raise KitError(f"라운드는 1 ~ {len(rounds)} 사이로 적어 주세요.")
+    r = rounds[n - 1]
+    return {"no": n, "name": r.get("name", f"{n}라운드"), "research_end": r["research_end"],
+            "compare_start": r["compare_start"], "compare_end": r["compare_end"]}
 
 
 # ---------------------------------------------------------------- backtest
@@ -372,31 +417,13 @@ def cmd_new(args):
     return 0
 
 
-def cmd_submit(args):
-    from .data import now_kst
+def _finish_submit(result, args, panel, cfg, start, end, stem):
     from . import result as spec
 
-    cfg = load_config()
-    path = Path(args.file)
-    start = pd.Timestamp(args.start) if args.start else cfg.compare_start
-    end = pd.Timestamp(args.end) if args.end else cfg.compare_end
-    head("1. 코드 점검")
-    if not _guard_or_fail(path):
-        return 1
-    ok("파일 · 인터넷 접근 없음 · 종목코드 · 이름 · 날짜를 직접 적지 않음")
-    panel = data.load_panel(cfg, folder=Path(args.data) if getattr(args, "data", None) else None, full=True)
-    if panel.dates[0] > start or panel.dates[-1] < end - pd.Timedelta(days=5):
-        raise KitError(f"데이터가 {panel.dates[0].date()} ~ {panel.dates[-1].date()}입니다. 기간 {start.date()} ~ {end.date()}이 "
-                       "들어 있는 데이터가 필요합니다. 'uv run kit data download'로 데이터를 다시 받아 주세요.")
-    head("2. 미래 데이터 · 무작위 검사")
-    good, msg = lookahead.check(path, panel, cfg, cfg.data_start, min(end, panel.dates[-1]))
-    (ok if good else fail)(msg)
-    if not good:
-        return 1
-    head(f"3. 결과 ({start.date()} ~ {end.date()})")
-    result = run_backtest(load_strategy(path), panel, cfg, start, end)
     s = result.summary
     print(f"     최종 평가금액 {won(s['final_equity'])} · 총수익률 {pct(s['total_return'])} · 최대 낙폭 {pct(s['mdd'])} · 거래 {s['trades']}건")
+    for note in result.notes[:5]:
+        warn(note)
     csv_bytes = spec.files_for(result, args.name, team=args.team or "")["result.csv"]
     errors, _ = spec.validate(pd.read_csv(io.BytesIO(csv_bytes), encoding="utf-8-sig"), calendar=panel.dates,
                               start=start, end=end, initial_cash=cfg.initial_cash)
@@ -404,12 +431,70 @@ def cmd_submit(args):
         raise KitError("결과 CSV가 양식에 맞지 않습니다: " + errors[0])
     SUBMISSIONS.mkdir(parents=True, exist_ok=True)
     prefix = f"{_safe_name(args.team)}_" if args.team else ""
-    out = SUBMISSIONS / f"{prefix}{_safe_name(args.name)}_{_safe_name(path.stem)}.csv"
+    out = SUBMISSIONS / f"{prefix}{_safe_name(args.name)}_{_safe_name(stem)}.csv"
     out.write_bytes(csv_bytes)
     print()
     ok(f"결과 CSV를 만들었습니다: {_rel(out)}")
     print("     이 CSV 파일 하나를 진행자에게 보내 주세요. 파일 안의 숫자는 고치지 않습니다.")
     return 0
+
+
+def _load_full_panel(cfg, args, start, end):
+    panel = data.load_panel(cfg, folder=Path(args.data) if getattr(args, "data", None) else None, full=True)
+    if panel.dates[0] > start or panel.dates[-1] < end - pd.Timedelta(days=5):
+        raise KitError(f"데이터가 {panel.dates[0].date()} ~ {panel.dates[-1].date()}입니다. 기간 {start.date()} ~ {end.date()}이 "
+                       "들어 있는 데이터가 필요합니다. 모의투자 기간 결과는 전체 데이터가 있는 진행자 PC에서 계산합니다.")
+    return panel
+
+
+def _submit_picks(args, cfg, path, start, end):
+    from . import picks
+
+    head("1. 종목 목록 점검")
+    df = picks.read(path)
+    errors, warns = picks.problems(df)
+    for w in warns:
+        warn(w)
+    for e in errors:
+        fail(e)
+    if errors:
+        return 1
+    panel = _load_full_panel(cfg, args, start, end)
+    i = int(panel.dates.searchsorted(start))
+    not_in_data, not_member = picks.membership(df, panel, i)
+    if not_in_data:
+        fail(f"데이터에 없는 종목코드: {', '.join(not_in_data)}")
+    if not_member:
+        fail(f"{panel.dates[i].date()} 투자 대상(시가총액 상위)이 아닌 종목: "
+             + ", ".join(f"{c} {panel.name_on(c, panel.dates[i])}" for c in not_member))
+    if not_in_data or not_member:
+        return 1
+    ok(f"{len(df)}종목 · 비중 합 {df['weight'].sum() * 100:.1f}% · 모두 {panel.dates[i].date()} 투자 대상 · 이유 모두 적힘")
+    head(f"2. 결과 ({start.date()} ~ {end.date()}, 첫날 결정 → 다음 거래일 시가에 사서 끝까지 보유)")
+    result = run_backtest(picks.as_strategy(path, df), panel, cfg, start, end)
+    return _finish_submit(result, args, panel, cfg, start, end, path.stem)
+
+
+def cmd_submit(args):
+    cfg = load_config()
+    path = Path(args.file)
+    start = pd.Timestamp(args.start) if args.start else cfg.compare_start
+    end = pd.Timestamp(args.end) if args.end else cfg.compare_end
+    if path.suffix.lower() == ".csv":
+        return _submit_picks(args, cfg, path, start, end)
+    head("1. 코드 점검")
+    if not _guard_or_fail(path):
+        return 1
+    ok("파일 · 인터넷 접근 없음 · 종목코드 · 이름 · 날짜를 직접 적지 않음")
+    panel = _load_full_panel(cfg, args, start, end)
+    head("2. 미래 데이터 · 무작위 검사")
+    good, msg = lookahead.check(path, panel, cfg, cfg.data_start, min(end, panel.dates[-1]))
+    (ok if good else fail)(msg)
+    if not good:
+        return 1
+    head(f"3. 결과 ({start.date()} ~ {end.date()})")
+    result = run_backtest(load_strategy(path), panel, cfg, start, end)
+    return _finish_submit(result, args, panel, cfg, start, end, path.stem)
 
 
 def cmd_validate(args):
@@ -775,6 +860,167 @@ def cmd_event(args):
     return 0
 
 
+# ---------------------------------------------------------------- picks (직접 고른 종목)
+
+def cmd_picks(args):
+    from . import picks
+    from .market import Market
+
+    if args.action == "new":
+        if not args.file:
+            raise KitError("이름을 적어 주세요. 예: uv run kit picks new 내_종목")
+        PICKS.mkdir(parents=True, exist_ok=True)
+        path = PICKS / f"{_safe_name(Path(args.file).stem)}.csv"
+        if path.exists():
+            raise KitError(f"이미 있는 파일입니다: {_rel(path)}")
+        path.write_bytes(picks.HEADER.encode("utf-8-sig"))
+        ok(f"만들었습니다: {_rel(path)}")
+        print("     한 줄에 한 종목: 종목코드,비중(%),이유   예) 000000,20,\"이유를 적습니다\"")
+        print(f"     다 적으면: uv run kit picks check {_rel(path)}")
+        return 0
+    if not args.file:
+        raise KitError("종목 목록 CSV 경로를 적어 주세요. 예: uv run kit picks check picks/내_종목.csv")
+    path = Path(args.file)
+    cfg = load_config()
+    df = picks.read(path)
+    errors, warns = picks.problems(df)
+    head(f"{path.name} 형식 점검")
+    for w in warns:
+        warn(w)
+    for e in errors:
+        fail(e)
+    if errors:
+        return 1
+    panel = data.load_panel(cfg, args.data)
+    i = len(panel.dates) - 1
+    day = panel.dates[i]
+    not_in_data, not_member = picks.membership(df, panel, i)
+    table = picks.check_table(df, Market(panel, i))
+    head(f"{day.date()} 장 마감 기준 ({len(df)}종목 · 비중 합 {df['weight'].sum() * 100:.1f}%)")
+    for r in table.to_dict("records"):
+        per = r.get("PER")
+        pbr = r.get("PBR")
+        print(f"     {r['종목코드']} {str(r['종목명'])[:12]:<12} {r['비중(%)']:>6.1f}% · {r['업종'] or '-'} · "
+              f"PER {per if per is not None else '-'} · PBR {pbr if pbr is not None else '-'} · 투자 대상 {r['투자 대상']}")
+    out = OUTPUTS / "picks" / f"{_safe_name(path.stem)}_점검.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(out, index=False, encoding="utf-8-sig", lineterminator="\n")
+    print(f"\n점검 표: {_rel(out)}")
+    if not_in_data:
+        fail(f"데이터에 없는 종목코드: {', '.join(not_in_data)}")
+    if not_member:
+        fail(f"{day.date()} 투자 대상이 아닌 종목: {', '.join(not_member)} (투자 대상 안에서만 고를 수 있습니다)")
+    if not_in_data or not_member:
+        return 1
+    ok("형식 · 투자 대상 모두 맞습니다. 이 CSV 파일을 진행자에게 보내 주세요.")
+    if cfg.round_name:
+        print(f"     매매: {cfg.compare_start.date()} 장 마감 뒤 결정 → 다음 거래일 시가에 사서 {cfg.compare_end.date()}까지 보유")
+    return 0
+
+
+# ---------------------------------------------------------------- db (추가 데이터)
+
+def _db_asof(args, cfg):
+    """연구 기간 잠금이 켜져 있으면 모의투자 시작 전날까지 공개된 것만 (라운드 묶음에 든 것과 같음)."""
+    asof = pd.Timestamp(args.asof) if getattr(args, "asof", None) else None
+    if cfg.research_lock and not getattr(args, "full", False):
+        limit = cfg.compare_start
+        if asof is None or asof > limit:
+            if asof is not None:
+                warn(f"연구는 {(limit - pd.Timedelta(days=1)).date()}까지 공개된 자료로만 합니다. 그날 기준으로 보여 줍니다.")
+            asof = limit
+    return asof
+
+
+def _db_frame(args, cfg):
+    from . import db
+
+    folder = Path(args.data) if args.data else None
+    store = db.Store(folder)
+    key = store.resolve(args.name)
+    asof = _db_asof(args, cfg)
+    codes = [c.strip().zfill(6) for c in args.code.split(",")] if getattr(args, "code", None) else None
+    if asof is not None:
+        df = store.view(key, asof, codes=codes)
+    else:
+        df = db.table(key, folder=folder, codes=codes)
+    if getattr(args, "start", None):
+        df = df[df["date"] >= pd.Timestamp(args.start)]
+    if getattr(args, "end", None):
+        df = df[df["date"] <= pd.Timestamp(args.end)]
+    return store, key, df, asof
+
+
+def cmd_db(args):
+    from . import db
+
+    cfg = load_config()
+    folder = Path(args.data) if args.data else None
+    if args.action == "index":
+        cat = db.index(folder)
+        ok(f"카탈로그를 맞췄습니다: 표 {len(cat['datasets'])}개 ({_rel(db.db_dir(folder) / db.CATALOG)})")
+        return 0
+    if not db.has_db(folder):
+        raise KitError("추가 데이터(data/db)가 없습니다. 라운드 묶음 zip 을 'uv run kit data unpack <zip>' 으로 풀어 주세요.")
+    cat = db.read_catalog(folder)
+    if args.action == "list":
+        t = db.datasets(folder)
+        if args.name:
+            w = args.name.lower()
+            t = t[t["name"].str.lower().str.contains(w, regex=False) | t["title"].str.lower().str.contains(w, regex=False)
+                  | (t["category"] == args.name)]
+        cut = cat.get("end")
+        head(f"추가 데이터 표 {len(t)}개" + (f" ({cut}까지 공개된 자료)" if cut else ""))
+        for c, g in t.groupby("category", sort=True):
+            print(f"\n  [{c}] {db.category_title(cat, c)}")
+            for r in g.to_dict("records"):
+                mark = " *고쳐짐" if r["revised_later"] else ""
+                print(f"     {r['name']:<44} {str(r['title'])[:30]:<30} {int(r['rows'] or 0):>9,}행  "
+                      f"{r['from'] or ''} ~ {r['to'] or ''}  {r['lag']}{mark}")
+        print("\n표 설명: uv run kit db info <이름> · 엑셀용 CSV: uv run kit db export <이름> · 문서: data/docs/데이터_목록.md")
+        return 0
+    if not args.name:
+        raise KitError("표 이름을 적어 주세요. 목록: uv run kit db list")
+    if args.action == "info":
+        e = db.info(args.name, folder)
+        head(f"{e['name']} · {e.get('title', '')}")
+        for label, k in (("출처", "source"), ("주기", "freq"), ("공개 시차", "lag"), ("메모", "note")):
+            if e.get(k):
+                print(f"     {label:<8} {e[k]}")
+        print(f"     {'기간':<8} {e.get('from')} ~ {e.get('to')} (기준일) · 공개일 끝 {e.get('avail_to')} · {int(e.get('rows') or 0):,}행")
+        flags = []
+        if e.get("revised_later"):
+            flags.append("나중에 고쳐지는 지표")
+        if e.get("kind") == "vintage":
+            flags.append("그때 발표값 (발표 이력)")
+        if e.get("universe_only"):
+            flags.append("투자 대상 종목만")
+        if e.get("code_column"):
+            flags.append(f"종목 열: {e['code_column']}")
+        if flags:
+            print(f"     {'특징':<8} {' · '.join(flags)}")
+        print("\n     열")
+        for c, d in (e.get("columns") or {}).items():
+            print(f"       {c:<24} {d}")
+        print(f"\n전략에서: market.data(\"{e['name']}\")  · 연구에서: db.table(\"{e['name']}\", asof=\"날짜\")")
+        return 0
+    store, key, df, asof = _db_frame(args, cfg)
+    if args.action == "show":
+        n = int(args.rows)
+        head(f"{key} · {len(df):,}행" + (f" ({(asof - pd.Timedelta(days=1)).date()}까지 공개)" if asof is not None else ""))
+        with pd.option_context("display.width", 200, "display.max_columns", 12, "display.max_colwidth", 40):
+            print(df.head(n).to_string() if len(df) <= 2 * n else df.head(n).to_string() + "\n ...\n" + df.tail(n).to_string(header=False))
+        return 0
+    if args.action == "export":
+        tag = f"_{(asof - pd.Timedelta(days=1)):%Y%m%d}" if asof is not None else ""
+        out = Path(args.out) if args.out else OUTPUTS / "db" / f"{key.replace('/', '_')}{tag}.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(out, index=False, encoding="utf-8-sig", lineterminator="\n", date_format="%Y-%m-%d")
+        ok(f"{len(df):,}행을 저장했습니다: {_rel(out)} (엑셀로 열 수 있음)")
+        return 0
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser():
@@ -802,6 +1048,8 @@ def build_parser():
     d.add_argument("--refresh", action="store_true", help="원천 파일을 새로 받기")
     d.add_argument("--interval", default="1m", help="분봉 간격 (1m · 5m · 60m 등)")
     d.add_argument("--days", type=int, default=8, help="분봉: 최근 며칠")
+    d.add_argument("--round", type=int, help="pack: 라운드 묶음으로 (자르는 날 = 모의투자 시작 전날, README · 규칙 · 데이터 목록 포함)")
+    d.add_argument("--out", help="pack: 만들 zip 경로")
     d.set_defaults(func=cmd_data)
 
     n = sub.add_parser("new", help="새 전략 파일 만들기")
@@ -821,14 +1069,34 @@ def build_parser():
             b.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
         b.set_defaults(func=fn)
 
-    s = sub.add_parser("submit", help="모의투자 기간 결과 CSV 만들기 (진행자에게 보낼 파일)")
-    s.add_argument("file", help="전략 파일 경로")
+    s = sub.add_parser("submit", help="모의투자 기간 결과 CSV 만들기 (전략 .py 또는 직접 고른 종목 .csv)")
+    s.add_argument("file", help="전략 파일(.py) 또는 직접 고른 종목 CSV(.csv) 경로")
     s.add_argument("--name", required=True, help="이름 또는 닉네임")
     s.add_argument("--team", help="팀 이름 (레이스에서 팀별 평균을 낼 때 씀)")
     s.add_argument("--start", help="기간 시작 (기본: 설정의 모의투자 기간)")
     s.add_argument("--end", help="기간 끝")
     s.add_argument("--data", help="데이터 폴더 (기본: data). 진행자가 라운드별로 전체 데이터를 따로 둘 때")
     s.set_defaults(func=cmd_submit)
+
+    pk = sub.add_parser("picks", help="직접 고른 종목 CSV (종목코드 · 비중 · 이유) 만들기 · 점검")
+    pk.add_argument("action", choices=["new", "check"], help="new 틀 만들기 · check 점검 (점검 표 CSV 저장)")
+    pk.add_argument("file", nargs="?", help="new: 이름 · check: CSV 경로")
+    pk.add_argument("--data", help="데이터 폴더 (기본: data)")
+    pk.set_defaults(func=cmd_picks)
+
+    db_ = sub.add_parser("db", help="추가 데이터 (data/db) 보기 · CSV로 꺼내기: list · info · show · export")
+    db_.add_argument("action", choices=["list", "info", "show", "export", "index"],
+                     help="list 목록 · info 설명 · show 앞뒤 몇 줄 · export CSV 저장 · index 카탈로그 맞추기(진행자)")
+    db_.add_argument("name", nargs="?", help="표 이름 (예: macro/ecos_기준금리). list 에서는 거를 글자")
+    db_.add_argument("--asof", help="그날 전략이 볼 수 있던 행만 (공개일이 그날보다 앞선 행)")
+    db_.add_argument("--start", help="기준일 시작")
+    db_.add_argument("--end", help="기준일 끝")
+    db_.add_argument("--code", help="종목코드 (쉼표로 여러 개)")
+    db_.add_argument("--rows", default=10, help="show: 앞 · 뒤 몇 줄 (기본 10)")
+    db_.add_argument("--out", help="export: 저장할 CSV 경로")
+    db_.add_argument("--data", help="데이터 폴더 (기본: data)")
+    db_.add_argument("--full", action="store_true", help=argparse.SUPPRESS)
+    db_.set_defaults(func=cmd_db)
 
     v = sub.add_parser("validate", help="결과 CSV가 양식에 맞는지 점검")
     v.add_argument("files", nargs="+", help="결과 CSV 경로 (여러 개 가능)")

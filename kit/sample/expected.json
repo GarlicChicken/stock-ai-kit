@@ -4,6 +4,10 @@
     "delisted": 1,
     "cut_matches": true
   },
+  "data_signal": {
+    "final_equity": 11722847,
+    "trades": 470
+  },
   "equal_weight": {
     "final_equity": 12946385,
     "trades": 236
@@ -17,8 +21,17 @@
     "trades": 578
   },
   "spec": {
-    "result_csv": "09819a1c",
+    "result_csv": "69608ed3",
     "valid": true,
     "replay_matches": true
+  },
+  "db": {
+    "tables": 3,
+    "rows_2021_01_04": {
+      "sample/flows": 1364,
+      "sample/rate": 13,
+      "sample/vintage": 13
+    },
+    "lookahead": true
   }
 }
